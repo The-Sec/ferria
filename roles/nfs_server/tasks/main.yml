@@ -1,0 +1,183 @@
+---
+# =============================================================================
+# Convergent role: NFS server with declared exports
+# =============================================================================
+
+- name: Validate NFS export definitions
+  ansible.builtin.assert:
+    that:
+      - item.path is defined and item.path is match('^/[^\s]+$') and item.path != '/'
+      - item.clients is defined and item.clients | length > 0
+      - item.clients | rejectattr('host', 'defined') | list | length == 0
+      - item.mount is not defined or (item.path ~ '/').startswith(item.mount.rstrip('/') ~ '/')
+    fail_msg: "Invalid ferria_nfs_exports entry: {{ item }}"
+    quiet: true
+  loop: "{{ ferria_nfs_exports }}"
+  loop_control:
+    label: "{{ item.path | default('undefined path') }}"
+  tags: [nfs_server]
+
+- name: Collect mount points the exports depend on
+  ansible.builtin.set_fact:
+    nfs_server_mounts: "{{ ferria_nfs_exports | selectattr('mount', 'defined') | map(attribute='mount') | unique | list }}"
+  tags: [nfs_server]
+
+- name: Ensure the NFS server package is installed
+  ansible.builtin.package:
+    name: "{{ ferria_nfs_package }}"
+    state: present
+  tags: [nfs_server]
+
+- name: Check that the export filesystems are mounted
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --mountpoint, "{{ item }}"]
+  loop: "{{ nfs_server_mounts }}"
+  register: nfs_server_mount_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [nfs_server]
+
+- name: Fail when an export filesystem is not mounted
+  ansible.builtin.fail:
+    msg: >-
+      Not mounted: {{ _missing | join(', ') }}. Refusing to create or export
+      directories on the filesystem underneath.
+  vars:
+    _missing: "{{ nfs_server_mount_check.results | rejectattr('rc', 'eq', 0) | map(attribute='item') | list }}"
+  when: _missing | length > 0 and not ansible_check_mode
+  tags: [nfs_server]
+
+- name: Ensure export directories exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: "{{ ferria_nfs_exports }}"
+  loop_control:
+    label: "{{ item.path }}"
+  tags: [nfs_server]
+
+- name: Ensure /etc/nfs.conf.d exists
+  ansible.builtin.file:
+    path: /etc/nfs.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [nfs_server]
+
+- name: Deploy NFS server protocol settings
+  ansible.builtin.template:
+    src: nfs.conf.j2
+    dest: /etc/nfs.conf.d/ferria.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart NFS server
+  tags: [nfs_server]
+
+- name: Ensure the NFS server unit drop-in directory exists
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ ferria_nfs_service }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: nfs_server_mounts | length > 0
+  tags: [nfs_server]
+
+- name: Make the NFS server require the export filesystems
+  ansible.builtin.template:
+    src: mounts.conf.j2
+    dest: "/etc/systemd/system/{{ ferria_nfs_service }}.service.d/ferria-mounts.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  when: nfs_server_mounts | length > 0
+  notify:
+    - Reload systemd for NFS server
+    - Restart NFS server
+  tags: [nfs_server]
+
+- name: Remove the NFS server mount drop-in when no export needs it
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ ferria_nfs_service }}.service.d/ferria-mounts.conf"
+    state: absent
+  when: nfs_server_mounts | length == 0
+  notify: Reload systemd for NFS server
+  tags: [nfs_server]
+
+- name: Ensure /etc/exports.d exists
+  ansible.builtin.file:
+    path: /etc/exports.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [nfs_server]
+
+- name: Deploy NFS exports
+  ansible.builtin.template:
+    src: exports.j2
+    dest: /etc/exports.d/ferria.exports
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload NFS exports
+  tags: [nfs_server]
+
+- name: Ensure the NFS server is enabled and started
+  ansible.builtin.systemd:
+    name: "{{ ferria_nfs_service }}"
+    enabled: true
+    state: started
+  # In check mode the package (and unit) may not be installed yet.
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [nfs_server]
+
+- name: Apply pending NFS server handlers
+  ansible.builtin.meta: flush_handlers
+  tags: [nfs_server]
+
+- name: Verify the NFS server
+  when: not ansible_check_mode
+  tags: [nfs_server]
+  block:
+    - name: Verify the NFS server is active
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ ferria_nfs_service }}"]
+      register: nfs_server_active
+      changed_when: false
+      failed_when: (nfs_server_active.stdout | trim) != 'active'
+
+    - name: Read the active exports
+      ansible.builtin.command: exportfs -s
+      register: nfs_server_exportfs
+      changed_when: false
+
+    - name: Verify every declared path is exported
+      ansible.builtin.assert:
+        that: item.path in (nfs_server_exportfs.stdout_lines | select | map('split') | map('first') | list)
+        fail_msg: "{{ item.path }} is not exported. exportfs -s: {{ nfs_server_exportfs.stdout_lines }}"
+        quiet: true
+      loop: "{{ ferria_nfs_exports }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Read the NFS versions served by the kernel
+      ansible.builtin.slurp:
+        src: /proc/fs/nfsd/versions
+      register: nfs_server_versions
+
+    - name: Verify the served NFS versions
+      ansible.builtin.assert:
+        that:
+          - "'+4' in _versions"
+          - "('+3' if ferria_nfs_v3_enabled | bool else '-3') in _versions"
+        fail_msg: "Unexpected /proc/fs/nfsd/versions: {{ _versions | join(' ') }}"
+        quiet: true
+      vars:
+        _versions: "{{ (nfs_server_versions.content | b64decode).split() }}"

@@ -17,3 +17,11 @@ ferria_ansible_core_version: ">=2.16,<2.18"
 ferria_ansible_version: ">=9.0,<11.0"
 ferria_only_if_changed: true
 ferria_clean_checkout: true
+ferria_repo_path: "."
+ferria_tool_repo_url: ""
+ferria_tool_version: "master"
+ferria_tool_dest: "/opt/ferria/tool"
+# PyPI has no cffi wheels for 32-bit ARM, so building cryptography there needs
+# a compiler. Use the distribution's python3-cryptography through a venv with
+# system site packages instead. Only takes effect when the venv is created.
+ferria_venv_system_site_packages: "{{ ansible_facts['architecture'] in ['armv7l', 'armv6l'] }}"

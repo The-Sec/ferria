@@ -2,7 +2,8 @@
 # uninstall.sh — Remove Ferria from a machine
 #
 # Stops and disables the timer, removes systemd unit files.
-# Optionally removes /opt/ferria/ (repo + venv) and /etc/ferria/ (config + keys).
+# Optionally removes /opt/ferria/ (repo, tool + venv), /var/lib/ferria/ (run state)
+# and /etc/ferria/ (config + keys).
 #
 # Does NOT undo changes made by Ferria's playbooks (installed packages,
 # configuration files, etc.) — those are the operator's responsibility.
@@ -23,7 +24,8 @@ Usage: $(basename "$0") [-y] [-a] [-h]
 
 Options:
   -y  Skip confirmation prompts (non-interactive mode)
-  -a  Also remove /opt/ferria/ (repo + venv) and /etc/ferria/ (config + keys)
+  -a  Also remove /opt/ferria/ (repo, tool + venv), /var/lib/ferria/ (run state)
+      and /etc/ferria/ (config + keys)
   -h  Show this help
 
 Note: This script does NOT undo changes applied by Ferria's playbooks.
@@ -61,7 +63,8 @@ echo "  - Stop and disable ferria-agent.timer and ferria-agent.service"
 echo "  - Remove /etc/systemd/system/ferria-agent.service"
 echo "  - Remove /etc/systemd/system/ferria-agent.timer"
 if [[ "$REMOVE_ALL" == "true" ]]; then
-    echo "  - Remove /opt/ferria/ (Ansible venv + repo clone)"
+    echo "  - Remove /opt/ferria/ (Ansible venv, repo and tool clones)"
+    echo "  - Remove /var/lib/ferria/ (last applied commits)"
     echo "  - Remove /etc/ferria/ (agent config + age private key)"
 fi
 echo
@@ -92,10 +95,12 @@ systemctl daemon-reload
 
 # --- Step 4: Optionally remove data directories ---
 if [[ "$REMOVE_ALL" == "true" ]]; then
-    if [[ -d /opt/ferria ]] && confirm "Remove /opt/ferria/ (repo + venv)?"; then
+    if [[ -d /opt/ferria ]] && confirm "Remove /opt/ferria/ (repo, tool + venv)?"; then
         rm -rf /opt/ferria/
         echo "Removed /opt/ferria/"
     fi
+
+    rm -rf /var/lib/ferria/
 
     if [[ -d /etc/ferria ]]; then
         echo

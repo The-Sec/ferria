@@ -61,10 +61,19 @@ scripts/ferria-ctl.sh verify
 | Path | Purpose |
 |---|---|
 | `/opt/ferria/venv/` | Isolated Python venv with Ansible |
-| `/opt/ferria/repo/` | Local clone of this repository |
+| `/opt/ferria/repo/` | Local clone of the desired-state repository |
+| `/opt/ferria/tool/` | Pinned Ferria checkout when `ferria_tool_repo_url` is set |
 | `/opt/ferria/ferria-wrapper.sh` | Script executed by systemd on each tick |
 | `/etc/ferria/agent.conf` | Runtime config (sourced by wrapper script) |
 | `/etc/ferria/age-key.txt` | age private key for SOPS decryption |
+| `/var/lib/ferria/last-applied` | Repo and tool commits of the last successful run |
+| `/run/lock/ferria.lock` | Serialises bootstrap and timer runs |
+
+**Separate desired-state repository:** `ferria_repo_path` points at the
+directory with `local.yml` and `inventory/`; `ferria_tool_repo_url` and
+`ferria_tool_version` select the Ferria checkout whose `roles/` and
+`ansible.cfg` the wrapper uses. See README "Keeping desired state in a
+separate repository".
 
 **Secrets flow:** `*.sops.yml` files in `group_vars/` and `host_vars/` →
 decrypted by `pre_tasks` in `local.yml` using `/etc/ferria/age-key.txt` →
@@ -100,6 +109,9 @@ automatically on the next pull — no manual intervention on managed machines.
 - **SOPS decryption in `pre_tasks`, not a custom module.** Simple, debuggable,
   no custom plugins needed.
 - **`ansible-pull -o` (only-if-changed).** Playbooks skip entirely when the Git
-  repo has no new commits.
+  repo has no new commits and the last run of the same repo and tool commits
+  succeeded (`/var/lib/ferria/last-applied`).
+- **Disk roles never destroy data.** `data_disk` writes only to blank disks
+  whose serial matches; any other layout fails the run.
 - **Config via `/etc/ferria/agent.conf`, not env vars.** File persists across
   reboots and is managed by the `ferria_agent` role itself.

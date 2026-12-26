@@ -1,0 +1,6 @@
+---
+# systemd generates mount units from /etc/fstab; reload so RequiresMountsFor=
+# and boot ordering see the data disk mounts.
+- name: Reload systemd after fstab change
+  ansible.builtin.systemd:
+    daemon_reload: true

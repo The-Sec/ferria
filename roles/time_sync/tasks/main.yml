@@ -24,6 +24,8 @@
     name: "{{ ferria_time_sync_service }}"
     enabled: true
     state: started
+  # In check mode the package (and unit) may not be installed yet.
+  ignore_errors: "{{ ansible_check_mode }}"
   tags: [time_sync]
 
 - name: Verify time sync service is active

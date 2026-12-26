@@ -7,7 +7,35 @@
 # script) are automatically deployed from Git without manual intervention.
 # =============================================================================
 
+# --- Guard the desired-state location ---
+# The agent runs <ferria_repo_dest>/<ferria_repo_path>/local.yml. Refuse to
+# write a configuration that points the next run at a missing playbook.
+# Skipped when the playbook runs from elsewhere (e.g. `ferria-ctl verify`).
+- name: Check that the configured desired-state playbook exists
+  ansible.builtin.stat:
+    path: "{{ ferria_repo_dest }}/{{ ferria_repo_path }}/local.yml"
+  register: ferria_state_playbook
+  when: ((playbook_dir | realpath) ~ '/').startswith((ferria_repo_dest | realpath) ~ '/')
+  tags: [ferria, config]
+
+- name: Assert that ferria_repo_path points at a playbook
+  ansible.builtin.assert:
+    that: ferria_state_playbook.stat.exists
+    fail_msg: >-
+      {{ ferria_repo_dest }}/{{ ferria_repo_path }}/local.yml does not exist.
+      Fix ferria_repo_path before the agent configuration is rewritten.
+    quiet: true
+  when: ferria_state_playbook is not skipped
+  tags: [ferria, config]
+
 # --- Verify Ansible installation ---
+- name: Install the distribution cryptography package for the venv
+  ansible.builtin.package:
+    name: python3-cryptography
+    state: present
+  when: ferria_venv_system_site_packages | bool
+  tags: [ferria, ansible]
+
 - name: Ensure Ansible is installed with pinned versions in venv
   ansible.builtin.pip:
     name:
@@ -16,6 +44,7 @@
     state: present
     virtualenv: "{{ ferria_venv_path }}"
     virtualenv_command: python3 -m venv
+    virtualenv_site_packages: "{{ ferria_venv_system_site_packages | bool }}"
   tags: [ferria, ansible]
 
 # --- Verify SOPS installation ---
@@ -25,6 +54,16 @@
   register: sops_stat
   tags: [ferria, sops]
 
+- name: Warn that SOPS has no release binary for this architecture
+  ansible.builtin.debug:
+    msg: >-
+      SOPS publishes no Linux binary for {{ ansible_facts['architecture'] }};
+      skipping SOPS. This host cannot decrypt *.sops.yml files.
+  when:
+    - not sops_stat.stat.exists
+    - ansible_facts['architecture'] not in ferria_sops_arch_map
+  tags: [ferria, sops]
+
 - name: Fetch SOPS latest release info from GitHub
   ansible.builtin.uri:
     url: https://api.github.com/repos/getsops/sops/releases/latest
@@ -32,7 +71,9 @@
     headers:
       Accept: application/vnd.github.v3+json
   register: sops_release
-  when: not sops_stat.stat.exists
+  when:
+    - not sops_stat.stat.exists
+    - ansible_facts['architecture'] in ferria_sops_arch_map
   tags: [ferria, sops]
 
 - name: Install SOPS binary
@@ -40,10 +81,12 @@
     url: >-
       https://github.com/getsops/sops/releases/download/{{ sops_release.json.tag_name
       }}/sops-{{ sops_release.json.tag_name }}.linux.{{
-      'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}
+      ferria_sops_arch_map[ansible_facts['architecture']] }}
     dest: /usr/local/bin/sops
     mode: "0755"
-  when: not sops_stat.stat.exists
+  when:
+    - not sops_stat.stat.exists
+    - ansible_facts['architecture'] in ferria_sops_arch_map
   tags: [ferria, sops]
 
 # --- Verify age installation ---
@@ -64,7 +107,9 @@
   tags: [ferria, age]
 
 - name: Install age from GitHub releases (fallback when not in package repos)
-  when: age_check.rc != 0 and (age_pkg is failed or age_pkg.changed is not defined)
+  when:
+    - age_check.rc != 0 and (age_pkg is failed or age_pkg.changed is not defined)
+    - ansible_facts['architecture'] in ferria_age_arch_map
   tags: [ferria, age]
   block:
     - name: Fetch age latest release info from GitHub
@@ -86,7 +131,7 @@
         src: >-
           https://github.com/FiloSottile/age/releases/download/{{ age_release.json.tag_name
           }}/age-{{ age_release.json.tag_name }}-linux-{{
-          'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}.tar.gz
+          ferria_age_arch_map[ansible_facts['architecture']] }}.tar.gz
         dest: "{{ age_tmpdir.path }}"
         remote_src: true
 

@@ -1,0 +1,11 @@
+---
+# Release asset architecture names, keyed by ansible_facts['architecture'].
+# SOPS publishes Linux binaries for amd64 and arm64 only.
+ferria_sops_arch_map:
+  x86_64: amd64
+  aarch64: arm64
+ferria_age_arch_map:
+  x86_64: amd64
+  aarch64: arm64
+  armv7l: arm
+  armv6l: arm

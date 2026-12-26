@@ -1,0 +1,205 @@
+---
+# Converge one ferria_data_disks entry (loop_var: data_disk).
+
+- name: Set data disk paths for {{ data_disk.device }}
+  ansible.builtin.set_fact:
+    data_disk_part: "{{ data_disk.device }}-part1"
+    data_disk_fstype: "{{ data_disk.fstype | default(ferria_data_disk_default_fstype) }}"
+
+- name: Look up data disk {{ data_disk.device }}
+  ansible.builtin.stat:
+    path: "{{ data_disk.device }}"
+    get_checksum: false
+  register: data_disk_dev
+
+- name: Fail when the data disk is not attached
+  ansible.builtin.fail:
+    msg: "Data disk {{ data_disk.device }} is not attached."
+  when: not data_disk_dev.stat.exists
+
+- name: Wait for udev to process pending block device events
+  ansible.builtin.command: udevadm settle --timeout=30
+  changed_when: false
+  check_mode: false
+
+- name: Read block device layout of {{ data_disk.device }}
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - --json
+      - --bytes
+      - --output
+      - NAME,PATH,TYPE,FSTYPE,PTTYPE,PARTLABEL,LABEL,SERIAL,MOUNTPOINT
+      - "{{ data_disk.device }}"
+  register: data_disk_lsblk
+  changed_when: false
+  check_mode: false
+
+# blkid -p probes the device itself instead of the udev cache; rc 2 = nothing found.
+- name: Probe signatures on the whole disk
+  ansible.builtin.command:
+    argv: [blkid, --probe, --output, export, "{{ data_disk.device }}"]
+  register: data_disk_disk_probe
+  changed_when: false
+  failed_when: data_disk_disk_probe.rc not in [0, 2]
+  check_mode: false
+
+# A disk with only a partition table counts as blank when parted reads it as a
+# valid GPT without partitions. A damaged primary GPT or a lone protective MBR
+# hides partitions from the kernel, but parted fails or reports another label.
+- name: Read the partition table of the data disk
+  ansible.builtin.command:
+    argv: [parted, --script, --machine, "{{ data_disk.device }}", unit, s, print]
+  register: data_disk_table
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Look up partition 1 of the data disk
+  ansible.builtin.stat:
+    path: "{{ data_disk_part }}"
+    get_checksum: false
+  register: data_disk_part_link
+
+- name: Probe signatures on partition 1
+  ansible.builtin.command:
+    argv: [blkid, --probe, --output, export, "{{ data_disk_part }}"]
+  register: data_disk_part_probe
+  changed_when: false
+  failed_when: data_disk_part_probe.rc not in [0, 2]
+  check_mode: false
+  when: data_disk_part_link.stat.exists
+
+- name: Classify data disk {{ data_disk.device }}
+  ansible.builtin.set_fact:
+    data_disk_state: >-
+      {%- set node = (data_disk_lsblk.stdout | from_json).blockdevices[0] -%}
+      {%- set parts = node.children | default([]) -%}
+      {%- set disk_sig = dict(data_disk_disk_probe.stdout.splitlines() | select | map('split', '=', 1)) -%}
+      {%- set part_sig = dict((data_disk_part_probe.stdout | default('')).splitlines() | select | map('split', '=', 1)) -%}
+      {%- set disk_type = disk_sig.TYPE | default(none) -%}
+      {%- set part_type = part_sig.TYPE | default(none) -%}
+      {%- set table = data_disk_table.stdout_lines | default([]) | select | list -%}
+      {%- set empty_gpt = data_disk_table.rc | default(1) == 0 and table | length == 2
+            and table[0] == 'BYT;' and (table[1].split(':') + [''] * 6)[5] == 'gpt'
+            and disk_sig.PTTYPE | default('') == 'gpt'
+            and disk_sig.keys() | difference(['DEVNAME', 'PTUUID', 'PTTYPE']) | length == 0 -%}
+      {%- set part_extra = part_sig.keys() | reject('match', 'PART_ENTRY_') | difference(['DEVNAME']) | list -%}
+      {%- if node.type != 'disk' or (node.serial | default('', true) | trim) != (data_disk.serial | string) -%}
+      wrong-disk
+      {%- elif parts | length == 0 and (data_disk_disk_probe.rc == 2 or empty_gpt) -%}
+      blank
+      {%- elif node.pttype == 'gpt' and disk_type is none and parts | length == 1
+            and parts[0].type == 'part' and parts[0].partlabel == data_disk.label
+            and data_disk_part_link.stat.lnk_source | default('') == parts[0].path -%}
+      {%- if part_extra | length == 0 -%}
+      unformatted
+      {%- elif part_type == data_disk_fstype and part_sig.LABEL | default('') == data_disk.label -%}
+      ready
+      {%- else -%}
+      conflict
+      {%- endif -%}
+      {%- else -%}
+      conflict
+      {%- endif -%}
+
+- name: Report data disk state
+  ansible.builtin.debug:
+    msg: "{{ data_disk.device }}: {{ data_disk_state }}"
+
+- name: Fail when the disk does not match its definition
+  ansible.builtin.fail:
+    msg: |-
+      Refusing to touch {{ data_disk.device }} (state: {{ data_disk_state }}).
+      {% if data_disk_state == 'wrong-disk' %}
+      Expected a whole disk with serial {{ data_disk.serial }}.
+      {% else %}
+      Expected either a blank disk, or one GPT partition named '{{ data_disk.label }}'
+      holding {{ data_disk_fstype }} labelled '{{ data_disk.label }}' (or no filesystem yet).
+      Inspect the disk and wipe it by hand if its contents can go.
+      {% endif %}
+      lsblk: {{ data_disk_lsblk.stdout | from_json | to_json }}
+      blkid disk: {{ data_disk_disk_probe.stdout_lines }}
+      parted: {{ data_disk_table.stdout_lines | default([]) + data_disk_table.stderr_lines | default([]) }}
+      blkid part1: {{ data_disk_part_probe.stdout_lines | default([]) }}
+  when: data_disk_state in ['wrong-disk', 'conflict']
+
+- name: Create the data partition on the blank disk
+  community.general.parted:
+    device: "{{ data_disk.device }}"
+    label: gpt
+    number: 1
+    state: present
+    name: "{{ data_disk.label }}"
+    part_start: 1MiB
+    part_end: 100%
+  register: data_disk_parted
+  when: data_disk_state == 'blank'
+
+- name: Prepare the new partition for formatting
+  when: data_disk_parted is changed and not ansible_check_mode
+  block:
+    - name: Wait for udev to create the partition link
+      ansible.builtin.command: udevadm settle --timeout=30
+      changed_when: false
+
+    - name: Wait for the partition link to appear
+      ansible.builtin.wait_for:
+        path: "{{ data_disk_part }}"
+        timeout: 30
+
+    # The disk was blank at the partition-table level only; clear any
+    # signatures left in the old data blocks the new partition now covers.
+    - name: Wipe leftover signatures from the new partition
+      ansible.builtin.command:
+        argv: [wipefs, --all, "{{ data_disk_part }}"]
+      register: data_disk_wipe
+      changed_when: data_disk_wipe.stdout | length > 0
+
+- name: Create the filesystem on the data partition
+  community.general.filesystem:
+    dev: "{{ data_disk_part }}"
+    fstype: "{{ data_disk_fstype }}"
+    opts: "-L {{ data_disk.label }} {{ data_disk.mkfs_opts | default('') }}"
+  when: data_disk_state in ['blank', 'unformatted'] and not ansible_check_mode
+
+- name: Wait for udev to process the new filesystem
+  ansible.builtin.command: udevadm settle --timeout=30
+  changed_when: false
+
+- name: Mount the data filesystem at {{ data_disk.mount_path }}
+  ansible.posix.mount:
+    path: "{{ data_disk.mount_path }}"
+    src: "{{ data_disk_part }}"
+    fstype: "{{ data_disk_fstype }}"
+    opts: "{{ data_disk.mount_opts | default(ferria_data_disk_default_mount_opts) }}"
+    dump: "0"
+    passno: "2"
+    state: mounted
+  notify: Reload systemd after fstab change
+
+- name: Set ownership and mode of the data filesystem root
+  ansible.builtin.file:
+    path: "{{ data_disk.mount_path }}"
+    state: directory
+    owner: "{{ data_disk.owner | default('root') }}"
+    group: "{{ data_disk.group | default('root') }}"
+    mode: "{{ data_disk.mode | default('0755') }}"
+
+- name: Verify that the data partition is mounted at its mount path
+  when: not ansible_check_mode
+  block:
+    - name: Resolve the data partition link
+      ansible.builtin.stat:
+        path: "{{ data_disk_part }}"
+        get_checksum: false
+      register: data_disk_part_final
+
+    - name: Read the source of the mount at {{ data_disk.mount_path }}
+      ansible.builtin.command:
+        argv: [findmnt, --noheadings, --output, SOURCE, --mountpoint, "{{ data_disk.mount_path }}"]
+      register: data_disk_findmnt
+      changed_when: false
+      failed_when: >-
+        data_disk_findmnt.rc != 0
+        or (data_disk_findmnt.stdout | trim) != data_disk_part_final.stat.lnk_source

@@ -24,7 +24,7 @@ Commands:
   run       Trigger an immediate convergence run (outside timer schedule)
   log       Show recent journal entries for ferria-agent (last 24 hours)
   log-full  Follow the journal in real time (Ctrl+C to stop)
-  version   Show installed Ansible, SOPS, age, and repo commit versions
+  version   Show installed Ansible, SOPS, age, repo and tool commit versions
   verify    Dry-run: fetch latest commit and show what would change, without applying
 
 EOF
@@ -48,6 +48,9 @@ load_config() {
         FERRIA_REPO_BRANCH="main"
         FERRIA_SSH_STRICT_HOST_KEY_CHECKING="accept-new"
     fi
+    FERRIA_REPO_PATH="${FERRIA_REPO_PATH:-.}"
+    FERRIA_TOOL_URL="${FERRIA_TOOL_URL:-}"
+    FERRIA_TOOL_DEST="${FERRIA_TOOL_DEST:-/opt/ferria/tool}"
 }
 
 cmd_status() {
@@ -129,8 +132,23 @@ cmd_version() {
         BRANCH=$(git -C "${FERRIA_REPO_DEST}" branch --show-current 2>/dev/null || echo "unknown")
         echo "Repo commit  : ${COMMIT} (${BRANCH})"
         echo "Repo URL     : ${FERRIA_REPO_URL:-unknown}"
+        echo "Repo path    : ${FERRIA_REPO_PATH}"
     else
         echo "Repo         : not found at ${FERRIA_REPO_DEST}"
+    fi
+
+    if [[ -z "${FERRIA_TOOL_URL}" ]]; then
+        echo "Tool         : roles from the repository"
+    elif [[ -d "${FERRIA_TOOL_DEST}/.git" ]]; then
+        COMMIT=$(git -C "${FERRIA_TOOL_DEST}" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+        echo "Tool commit  : ${COMMIT} (wanted: ${FERRIA_TOOL_VERSION:-unknown})"
+        echo "Tool URL     : ${FERRIA_TOOL_URL}"
+    else
+        echo "Tool         : not found at ${FERRIA_TOOL_DEST}"
+    fi
+
+    if [[ -f /var/lib/ferria/last-applied ]]; then
+        echo "Last applied : $(cat /var/lib/ferria/last-applied) (repo tool)"
     fi
 }
 
@@ -155,6 +173,13 @@ cmd_verify() {
         export SOPS_AGE_KEY_FILE="/etc/ferria/age-key.txt"
     fi
 
+    # Uses the tool checkout as it is now; the agent syncs it on its next run.
+    if [[ -n "${FERRIA_TOOL_URL}" ]]; then
+        echo "Using Ferria roles from ${FERRIA_TOOL_DEST} ($(git -C "${FERRIA_TOOL_DEST}" rev-parse --short HEAD 2>/dev/null || echo "missing"))."
+        [[ -f "${FERRIA_TOOL_DEST}/ansible.cfg" ]] && export ANSIBLE_CONFIG="${FERRIA_TOOL_DEST}/ansible.cfg"
+        export ANSIBLE_ROLES_PATH="${FERRIA_TOOL_DEST}/roles"
+    fi
+
     VERIFY_DIR=$(mktemp -d /tmp/ferria-verify.XXXXXX)
     trap 'rm -rf "$VERIFY_DIR"' RETURN
 
@@ -163,10 +188,10 @@ cmd_verify() {
         -U "${FERRIA_REPO_URL}" \
         -C "${FERRIA_REPO_BRANCH}" \
         -d "${VERIFY_DIR}" \
-        -i inventory/hosts.yml \
+        -i "${FERRIA_REPO_PATH}/inventory/hosts.yml" \
         --check \
         --diff \
-        local.yml
+        "${FERRIA_REPO_PATH}/local.yml"
 }
 
 case "${1:-}" in

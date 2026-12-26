@@ -19,6 +19,20 @@ ferria_age_key_path: "/etc/ferria/age-key.txt"
 ferria_ssh_strict_host_key_checking: "accept-new"
 ferria_log_level: "info"
 
+# --- Desired-state layout ---
+# Directory inside the repository that holds local.yml, inventory/, group_vars/
+# and host_vars/. "." is the repository root (this template layout).
+ferria_repo_path: "."
+
+# --- Tool repository ---
+# Leave empty when the roles live in the desired-state repository itself.
+# Set it to load Ferria's roles from a separate, pinned checkout so the
+# desired state can live in another repository (see docs/ARCHITECTURE.md).
+ferria_tool_repo_url: ""
+# Branch, tag or commit of the tool repository. Pin a tag or commit.
+ferria_tool_version: "master"
+ferria_tool_dest: "/opt/ferria/tool"
+
 # --- Reconciliation behaviour ---
 # Skip playbook run if no new commits since last pull (saves CPU).
 ferria_only_if_changed: true
