@@ -20,4 +20,7 @@ ferria_nfs_default_options: "rw,sync,no_subtree_check,root_squash"
 ferria_nfs_v3_enabled: false
 
 ferria_nfs_package: "{{ 'nfs-utils' if ansible_facts['os_family'] == 'RedHat' else 'nfs-kernel-server' }}"
+# setfacl/getfacl: with root_squash, the kubelet mounts subdirectories as the
+# anonymous user, which needs a named traverse ACL on each parent directory.
+ferria_nfs_extra_packages: ["acl"]
 ferria_nfs_service: "nfs-server"

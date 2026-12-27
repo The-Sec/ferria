@@ -22,9 +22,9 @@
     nfs_server_mounts: "{{ ferria_nfs_exports | selectattr('mount', 'defined') | map(attribute='mount') | unique | list }}"
   tags: [nfs_server]
 
-- name: Ensure the NFS server package is installed
+- name: Ensure the NFS server packages are installed
   ansible.builtin.package:
-    name: "{{ ferria_nfs_package }}"
+    name: "{{ [ferria_nfs_package] + ferria_nfs_extra_packages }}"
     state: present
   tags: [nfs_server]
 
