@@ -1,0 +1,28 @@
+---
+# Default variables for the data_disk role.
+#
+# Each entry is one whole disk with a single GPT partition that spans it.
+# Ferria only writes to a disk whose serial matches and that is blank: no
+# signatures, or a valid GPT without partitions and nothing else. A disk that
+# already has exactly the layout
+# described here is mounted as-is. Any other layout stops the run: Ferria
+# never repartitions or reformats a disk.
+#
+# ferria_data_disks:
+#   - device: /dev/disk/by-id/wwn-0x5000c500a1b2c3d4  # required, stable /dev/disk/by-id path
+#     serial: ZA1B2C3D                               # required, must equal `lsblk -dno SERIAL`
+#     label: data                                    # required, GPT partition name and filesystem
+#                                                    #   label (ext4: max 16, xfs: max 12 characters)
+#     mount_path: /srv/data                          # required
+#     fstype: ext4                                   # optional, ext4 or xfs
+#     mkfs_opts: "-m 0"                              # optional, extra mkfs options
+#     mount_opts: "defaults,noatime"                 # optional
+#     owner: root                                    # optional, owner of the filesystem root
+#     group: root                                    # optional
+#     mode: "0755"                                   # optional
+ferria_data_disks: []
+
+ferria_data_disk_default_fstype: "ext4"
+# nofail: boot continues without the disk; services that need it should use
+# RequiresMountsFor= (the nfs_server role does).
+ferria_data_disk_default_mount_opts: "defaults,noatime,nofail,x-systemd.device-timeout=60s"

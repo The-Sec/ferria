@@ -1,8 +1,24 @@
 # Inventory
 
-`hosts.yml` defines the machine inventory. In ansible-pull mode, each machine
-only ever runs against `localhost`, so the inventory is mostly used for group
-assignments that control which `group_vars/` are loaded.
+`hosts.yml` defines the machine inventory. In this template layout each
+machine runs `local.yml` against `localhost`, so the inventory is mostly used
+for group assignments that control which `group_vars/` are loaded.
+
+When the desired state lives in another repository (`ferria_repo_path`, see
+the main README), list the real host names with `ansible_connection: local`
+and target `hosts: all` or a group in `local.yml`. `ansible-pull` limits each
+run to the machine's own host name, so every machine applies only its own
+entry and `host_vars/<hostname>.yml` is loaded:
+
+```yaml
+all:
+  children:
+    storage:
+      hosts:
+        nas01:
+          ansible_connection: local
+          ansible_python_interpreter: "{{ ansible_playbook_python }}"
+```
 
 ## Groups
 

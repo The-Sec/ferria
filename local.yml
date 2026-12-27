@@ -14,7 +14,7 @@
   pre_tasks:
     - name: Decrypt SOPS secrets if present
       # Decrypts any *.sops.yml files found in group_vars/ and host_vars/
-      # using the age private key on this machine.
+      # next to this playbook using the age private key on this machine.
       # Decrypted files are written as *.yml in the same directory and are
       # available as standard Ansible variables for all subsequent roles.
       ansible.builtin.shell: |
@@ -29,7 +29,7 @@
             sops -d "$f" > "$tmp_file"
             mv "$tmp_file" "$target"
           done < <(
-            find "{{ ferria_repo_dest }}/group_vars" "{{ ferria_repo_dest }}/host_vars" \
+            find "{{ playbook_dir }}/group_vars" "{{ playbook_dir }}/host_vars" \
               -type f -name '*.sops.yml' -print0 2>/dev/null
           )
         fi

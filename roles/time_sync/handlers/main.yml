@@ -3,3 +3,5 @@
   ansible.builtin.systemd:
     name: "{{ ferria_time_sync_service }}"
     state: restarted
+  # In check mode the package is not installed yet, so the unit is missing.
+  ignore_errors: "{{ ansible_check_mode }}"

@@ -1,0 +1,53 @@
+---
+# =============================================================================
+# Convergent role: partition, format and mount whole data disks
+# =============================================================================
+# States per disk (see tasks/disk.yml):
+#   blank       -> create partition 1, wipe it, create the filesystem, mount
+#   unformatted -> our partition exists without a filesystem: format, mount
+#   ready       -> partition and filesystem match: mount only
+#   wrong-disk / conflict -> fail without touching the disk
+
+- name: Validate data disk definitions
+  ansible.builtin.assert:
+    that:
+      - item.device is defined and item.device is string
+      - item.device.startswith('/dev/disk/by-id/')
+      - item.serial is defined and (item.serial | string | length) > 0
+      - item.label is defined and item.label is match('^[A-Za-z0-9_-]+$')
+      - (item.label | length) <= (12 if _fstype == 'xfs' else 16)
+      - _fstype in ['ext4', 'xfs']
+      - item.mount_path is defined and item.mount_path is match('^/[^\s]+$')
+      - item.mount_path != '/'
+    fail_msg: "Invalid ferria_data_disks entry: {{ item }}"
+    quiet: true
+  vars:
+    _fstype: "{{ item.fstype | default(ferria_data_disk_default_fstype) }}"
+  loop: "{{ ferria_data_disks }}"
+  loop_control:
+    label: "{{ item.device | default('undefined device') }}"
+  tags: [data_disk]
+
+- name: Ensure disk tools are installed
+  ansible.builtin.package:
+    name: "{{ ['parted', 'e2fsprogs'] + (['xfsprogs'] if 'xfs' in _fstypes else []) }}"
+    state: present
+  vars:
+    _fstypes: "{{ ferria_data_disks | map(attribute='fstype', default=ferria_data_disk_default_fstype) | list }}"
+  when: ferria_data_disks | length > 0
+  tags: [data_disk]
+
+- name: Converge each data disk
+  ansible.builtin.include_tasks:
+    file: disk.yml
+    apply:
+      tags: [data_disk]
+  loop: "{{ ferria_data_disks }}"
+  loop_control:
+    loop_var: data_disk
+    label: "{{ data_disk.device }}"
+  tags: [data_disk]
+
+- name: Apply pending data disk handlers
+  ansible.builtin.meta: flush_handlers
+  tags: [data_disk]

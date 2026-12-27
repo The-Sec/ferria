@@ -1,0 +1,26 @@
+---
+# Default variables for the nfs_server role.
+#
+# ferria_nfs_exports:
+#   - path: /srv/data/media        # required, exported directory (created if missing)
+#     mount: /srv/data             # optional, mount point that must be active before
+#                                  #   the directory is created or exported
+#     owner: "1000"                # optional, default root
+#     group: "1000"                # optional, default root
+#     mode: "0750"                 # optional, default 0755
+#     clients:                     # required
+#       - host: 192.168.1.10       # host name, IP address, CIDR network or wildcard
+#         options: "rw,sync,no_subtree_check,root_squash"  # optional
+ferria_nfs_exports: []
+
+# Export options for clients that do not set their own.
+ferria_nfs_default_options: "rw,sync,no_subtree_check,root_squash"
+
+# NFSv4 needs only TCP 2049 on the server. Set to true to also serve NFSv3.
+ferria_nfs_v3_enabled: false
+
+ferria_nfs_package: "{{ 'nfs-utils' if ansible_facts['os_family'] == 'RedHat' else 'nfs-kernel-server' }}"
+# setfacl/getfacl: with root_squash, the kubelet mounts subdirectories as the
+# anonymous user, which needs a named traverse ACL on each parent directory.
+ferria_nfs_extra_packages: ["acl"]
+ferria_nfs_service: "nfs-server"

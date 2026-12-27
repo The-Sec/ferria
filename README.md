@@ -37,8 +37,10 @@ installs the Ferria systemd service and timer. The machine is then self-managing
 **Phase 2 — Reconciliation loop (runs continuously).** A systemd timer fires
 every N minutes (default: 30). The associated `oneshot` service executes
 `ansible-pull`, which fetches the latest commit, decrypts any SOPS-encrypted
-variables, and runs the playbooks. The `oneshot` type prevents overlapping runs.
-All output is captured in journald under the `ferria-agent` unit.
+variables, and runs the playbooks. The `oneshot` type prevents overlapping
+timer runs, and a lock on `/run/lock/ferria.lock` keeps bootstrap and the
+timer from running at the same time. All output is captured in journald under
+the `ferria-agent` unit.
 
 **Phase 3 — Convergent playbooks.** Roles follow a "check end-state first"
 pattern — each role checks whether the desired state is already met; if so, it
@@ -90,6 +92,57 @@ curl -fsSL https://raw.githubusercontent.com/yourorg/my-infra/main/bootstrap.sh 
 
 Ferria is now installed. It will pull and converge every 30 minutes.
 
+## Keeping desired state in a separate repository
+
+The quick start above keeps Ferria's roles and your machine definitions in one
+repository. To keep the definitions in an existing repository (for example a
+GitOps repository that also holds Kubernetes manifests), install Ferria as a
+pinned tool:
+
+- `-p` / `ferria_repo_path`: directory in your repository that holds
+  `local.yml`, `inventory/`, `group_vars/` and `host_vars/`.
+- `-t` / `ferria_tool_repo_url`: Ferria repository. The agent keeps a checkout
+  in `/opt/ferria/tool` and loads roles and `ansible.cfg` from it.
+- `-T` / `ferria_tool_version`: branch, tag or commit of that checkout. Pin a
+  tag or commit so a Ferria change cannot reach machines before you bump it.
+
+Example layout:
+
+```
+my-gitops/
+└── sites/lab/ferria/
+    ├── local.yml              # your plays and the roles they apply
+    ├── inventory/hosts.yml    # hosts with ansible_connection: local
+    ├── group_vars/all.yml     # ferria_repo_url, ferria_repo_path, ferria_tool_*
+    └── host_vars/<host>.yml
+```
+
+The inventory lists real host names so `host_vars/` applies; `ansible-pull`
+limits each run to the machine's own host name. Plays target `hosts: all` or
+a group, and set `ansible_connection: local` in the inventory.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/The-Sec/ferria/<commit>/bootstrap.sh \
+  | sudo bash -s -- -r git@github.com:yourorg/my-gitops.git -b main \
+      -p sites/lab/ferria -t https://github.com/The-Sec/ferria.git -T <commit>
+```
+
+`group_vars/all.yml` in that directory must repeat the bootstrap values
+(`ferria_repo_url`, `ferria_repo_branch`, `ferria_repo_path`,
+`ferria_tool_repo_url`, `ferria_tool_version`), because the agent rewrites
+`/etc/ferria/agent.conf` from them on every run.
+
+To upgrade Ferria, change `ferria_tool_version` and push. The next run pulls
+the change, checks out the new tool commit and runs the playbook again with it,
+so the same commit can already use roles that only the new version has. If the
+version cannot be fetched, the agent keeps the previous checkout and the run
+fails, so the problem shows in `systemctl status ferria-agent`.
+
+Before it rewrites `agent.conf`, the agent checks that
+`<ferria_repo_path>/local.yml` exists in the checkout. To move the directory,
+copy it, point `ferria_repo_path` at the copy, let every machine converge, and
+then delete the old directory.
+
 ## Configuration reference
 
 All variables are defined in `group_vars/all.yml`. Override per-group in
@@ -100,6 +153,10 @@ All variables are defined in `group_vars/all.yml`. Override per-group in
 | `ferria_repo_url` | `git@github.com:CHANGEME/infra.git` | SSH URL of the configuration repository |
 | `ferria_repo_branch` | `main` | Git branch to track |
 | `ferria_repo_dest` | `/opt/ferria/repo` | Local path for the cloned repository |
+| `ferria_repo_path` | `.` | Directory in the repository with `local.yml` and `inventory/` |
+| `ferria_tool_repo_url` | `""` | Ferria tool repository; empty when roles live in the configuration repository |
+| `ferria_tool_version` | `master` | Tool branch, tag or commit to check out (pin a tag or commit) |
+| `ferria_tool_dest` | `/opt/ferria/tool` | Local path for the tool checkout |
 | `ferria_pull_interval_min` | `30` | Reconciliation interval in minutes |
 | `ferria_jitter_enabled` | `false` | Enable random delay before each pull |
 | `ferria_jitter_max_sec` | `300` | Maximum jitter delay in seconds (0–N) |
@@ -119,6 +176,68 @@ for the full guide, including a complete example role for an SMB/CIFS mount.
 
 The `roles/example_convergent/` directory contains a working example role you
 can copy as a starting point.
+
+## Roles
+
+| Role | Purpose | Main variables |
+|---|---|---|
+| `ferria_agent` | Installs and updates the agent itself | `ferria_*` in `group_vars/all.yml` |
+| `hostname` | Sets the host name | `ferria_hostname` |
+| `timezone` | Sets the time zone | `ferria_timezone` |
+| `time_sync` | Installs and configures chrony | `ferria_time_sync_*` |
+| `data_disk` | Partitions, formats and mounts blank whole disks | `ferria_data_disks` |
+| `nfs_server` | Serves declared NFSv4 exports | `ferria_nfs_exports`, `ferria_nfs_v3_enabled` |
+
+`data_disk` and `nfs_server` install packages and change disks, so they are
+not in the template `local.yml`. Apply them in a play for the hosts that need
+them, for example:
+
+```yaml
+- name: Storage
+  hosts: storage
+  become: true
+  roles:
+    - role: data_disk
+      tags: [data_disk]
+    - role: nfs_server
+      tags: [nfs_server]
+```
+
+```yaml
+# host_vars/nas01.yml
+ferria_data_disks:
+  - device: /dev/disk/by-id/wwn-0x5000c500a1b2c3d4
+    serial: ZA1B2C3D            # lsblk -dno SERIAL /dev/disk/by-id/...
+    label: data
+    mount_path: /srv/data
+ferria_nfs_exports:
+  - path: /srv/data/media
+    mount: /srv/data            # export only while the disk is mounted
+    clients:
+      - host: 192.168.1.0/24
+```
+
+`data_disk` writes only to a disk whose serial matches and that is blank: no
+signatures at all, or a valid GPT without partitions and nothing else (a
+damaged GPT or a lone protective MBR is not blank). It creates one GPT
+partition and the filesystem,
+then mounts it by its `/dev/disk/by-id` path. A disk that already has exactly
+that layout is only mounted. Any other layout stops the run without touching
+the disk; Ferria never repartitions or reformats. Wipe a disk by hand
+(`wipefs --all` on the partitions, then on the disk) to hand it to Ferria.
+
+`nfs_server` writes `/etc/exports.d/ferria.exports` and
+`/etc/nfs.conf.d/ferria.conf` (NFSv3 off by default). When an export names a
+`mount`, the NFS server unit gets `RequiresMountsFor=` for it, so the export
+does not serve the empty mount point if the disk is missing.
+
+## Platform notes
+
+- **32-bit ARM (armv7l, armv6l):** PyPI has no `cffi` wheels for these
+  architectures, so the venv uses the distribution's `python3-cryptography`
+  (`--system-site-packages`). SOPS publishes no 32-bit ARM binary; it is
+  skipped with a warning, so `*.sops.yml` files are not decrypted on these
+  machines. age is installed.
 
 ## Secrets management
 
@@ -173,8 +292,9 @@ systemctl start ferria-agent.service   # trigger immediate run
 ```
 
 This stops and disables the timer and service, removes the systemd unit files,
-and optionally removes `/opt/ferria/` and `/etc/ferria/`. It does **not** undo
-changes applied by your playbooks.
+and optionally removes `/opt/ferria/` (venv, checkouts, wrapper),
+`/etc/ferria/` and `/var/lib/ferria/`. It does **not** undo changes applied by
+your playbooks.
 
 ## Feature flags
 
